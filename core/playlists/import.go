@@ -74,23 +74,34 @@ func (s *playlists) parsePlaylist(ctx context.Context, playlistFile string, fold
 	return pls, err
 }
 
+func (s *playlists) findSyncedPlaylist(ctx context.Context, ownerID, path string) (*model.Playlist, error) {
+	repo := s.ds.Playlist(ctx)
+	findByPath := func(path string) (*model.Playlist, error) {
+		if conf.Server.PlaylistsPerUserSync {
+			return repo.FindByPathAndOwner(path, ownerID)
+		}
+		return repo.FindByPath(path)
+	}
+
+	pls, err := findByPath(path)
+	if errors.Is(err, model.ErrNotFound) {
+		// Try alternate normalization form for cross-platform filesystem compatibility.
+		altPath := norm.NFD.String(path)
+		if altPath == path {
+			altPath = norm.NFC.String(path)
+		}
+		if altPath != path {
+			return findByPath(altPath)
+		}
+	}
+	return pls, err
+}
+
 func (s *playlists) updatePlaylist(ctx context.Context, newPls *model.Playlist) error {
 	owner, _ := request.UserFrom(ctx)
 
-	// Try to find existing playlist by path. Since filesystem normalization differs across
-	// platforms (macOS uses NFD, Linux/Windows use NFC), we try both forms to match
-	// playlists that may have been imported on a different platform.
-	pls, err := s.ds.Playlist(ctx).FindByPath(newPls.Path)
-	if errors.Is(err, model.ErrNotFound) {
-		// Try alternate normalization form
-		altPath := norm.NFD.String(newPls.Path)
-		if altPath == newPls.Path {
-			altPath = norm.NFC.String(newPls.Path)
-		}
-		if altPath != newPls.Path {
-			pls, err = s.ds.Playlist(ctx).FindByPath(altPath)
-		}
-	}
+	// Try to find existing playlist by path (and owner when per-user sync is enabled).
+	pls, err := s.findSyncedPlaylist(ctx, owner.ID, newPls.Path)
 	if err != nil && !errors.Is(err, model.ErrNotFound) {
 		return err
 	}

@@ -77,6 +77,35 @@ var _ = Describe("PlaylistRepository", func() {
 		})
 	})
 
+	Describe("FindByPathAndOwner", func() {
+		It("returns playlist for the matching owner and path", func() {
+			path := "/tmp/per-user-sync-test.m3u"
+			plsUser1 := model.Playlist{Name: "Per User 1", OwnerID: "owner1", Path: path, Sync: true}
+			plsUser2 := model.Playlist{Name: "Per User 2", OwnerID: "owner2", Path: path, Sync: true}
+			Expect(repo.Put(&plsUser1)).To(Succeed())
+			Expect(repo.Put(&plsUser2)).To(Succeed())
+			DeferCleanup(func() {
+				_ = repo.Delete(plsUser1.ID)
+				_ = repo.Delete(plsUser2.ID)
+			})
+
+			found, err := repo.FindByPathAndOwner(path, "owner2")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(found.ID).To(Equal(plsUser2.ID))
+			Expect(found.OwnerID).To(Equal("owner2"))
+		})
+
+		It("returns ErrNotFound when owner does not match", func() {
+			path := "/tmp/per-user-sync-not-found.m3u"
+			plsUser1 := model.Playlist{Name: "Per User Missing", OwnerID: "owner1", Path: path, Sync: true}
+			Expect(repo.Put(&plsUser1)).To(Succeed())
+			DeferCleanup(func() { _ = repo.Delete(plsUser1.ID) })
+
+			_, err := repo.FindByPathAndOwner(path, "owner2")
+			Expect(err).To(MatchError(model.ErrNotFound))
+		})
+	})
+
 	It("Put/Exists/Delete", func() {
 		By("saves the playlist to the DB")
 		newPls := model.Playlist{Name: "Great!", OwnerID: "userid"}

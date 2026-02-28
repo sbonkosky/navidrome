@@ -184,6 +184,50 @@ var _ = Describe("Playlists - Import", func() {
 			Entry("finds NFC-stored playlist when filesystem provides NFD path", "NFC", "NFD"),
 		)
 
+		It("uses owner+path identity in per-user sync mode", func() {
+			DeferCleanup(configtest.SetupConfig())
+			conf.Server.PlaylistsPerUserSync = true
+
+			tmpDir := GinkgoT().TempDir()
+			mockLibRepo.SetData([]model.Library{{ID: 1, Path: tmpDir}})
+			ds.MockedMediaFile = &mockedMediaFileFromListRepo{data: []string{}}
+			ps = core.NewPlaylists(ds)
+
+			plsFile := tmpDir + "/test.m3u"
+			Expect(os.WriteFile(plsFile, []byte("#PLAYLIST:Test\n"), 0600)).To(Succeed())
+
+			mockPlsRepo.byID = map[string]*model.Playlist{
+				"user1:" + plsFile: &model.Playlist{
+					ID:      "existing-user1",
+					Name:    "Existing User 1 Playlist",
+					Path:    plsFile,
+					OwnerID: "user1",
+					Sync:    true,
+				},
+				"user2:" + plsFile: &model.Playlist{
+					ID:      "existing-user2",
+					Name:    "Existing User 2 Playlist",
+					Path:    plsFile,
+					OwnerID: "user2",
+					Sync:    true,
+				},
+			}
+
+			userCtx := request.WithUser(ctx, model.User{ID: "user1", UserName: "user1", IsAdmin: false})
+			plsFolder := &model.Folder{
+				ID:          "1",
+				LibraryID:   1,
+				LibraryPath: tmpDir,
+				Path:        "",
+				Name:        "",
+			}
+			pls, err := ps.ImportFile(userCtx, plsFolder, "test.m3u")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(pls.ID).To(Equal("existing-user1"))
+			Expect(pls.Name).To(Equal("Existing User 1 Playlist"))
+			Expect(mockPlsRepo.last.OwnerID).To(Equal("user1"))
+		})
+
 		Describe("Cross-library relative paths", func() {
 			var tmpDir, plsDir, songsDir string
 
@@ -692,4 +736,35 @@ func (r *mockedMediaFileFromListRepo) FindByPaths(paths []string) (model.MediaFi
 		}
 	}
 	return mfs, nil
+}
+
+type mockedPlaylistRepo struct {
+	last *model.Playlist
+	data map[string]*model.Playlist // keyed by path
+	byID map[string]*model.Playlist // keyed by ownerID:path
+	model.PlaylistRepository
+}
+
+func (r *mockedPlaylistRepo) FindByPath(path string) (*model.Playlist, error) {
+	if r.data != nil {
+		if pls, ok := r.data[path]; ok {
+			return pls, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+func (r *mockedPlaylistRepo) FindByPathAndOwner(path string, ownerID string) (*model.Playlist, error) {
+	if r.byID != nil {
+		key := ownerID + ":" + path
+		if pls, ok := r.byID[key]; ok {
+			return pls, nil
+		}
+	}
+	return nil, model.ErrNotFound
+}
+
+func (r *mockedPlaylistRepo) Put(pls *model.Playlist) error {
+	r.last = pls
+	return nil
 }

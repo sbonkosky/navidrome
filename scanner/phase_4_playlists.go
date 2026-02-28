@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,6 +25,9 @@ type phasePlaylists struct {
 	pls       playlists.Playlists
 	cw        artwork.CacheWarmer
 	refreshed atomic.Uint32
+	usersOnce sync.Once
+	users     model.Users
+	usersErr  error
 }
 
 func createPhasePlaylists(ctx context.Context, scanState *scanState, ds model.DataStore, pls playlists.Playlists, cw artwork.CacheWarmer) *phasePlaylists {
@@ -55,6 +59,11 @@ func (p *phasePlaylists) produce(put func(entry *model.Folder)) error {
 			"Please create an admin user first, and then update the playlists for them to be imported")
 		return nil
 	}
+	if conf.Server.PlaylistsPerUserSync {
+		if _, err := p.loadUsers(); err != nil {
+			return fmt.Errorf("loading users for per-user playlist sync: %w", err)
+		}
+	}
 
 	count := 0
 	cursor, err := p.ds.Folder(p.ctx).GetTouchedWithPlaylists()
@@ -85,6 +94,17 @@ func (p *phasePlaylists) stages() []ppl.Stage[*model.Folder] {
 }
 
 func (p *phasePlaylists) processPlaylistsInFolder(folder *model.Folder) (*model.Folder, error) {
+	owners, err := p.playlistOwners(folder)
+	if err != nil {
+		log.Error(p.ctx, "Scanner: Error determining playlist owners", "folder", folder, err)
+		p.scanState.sendWarning(err.Error())
+		return folder, nil
+	}
+	if len(owners) == 0 {
+		log.Debug(p.ctx, "Scanner: No users with library access for playlist import", "libraryID", folder.LibraryID, "folder", folder)
+		return folder, nil
+	}
+
 	files, err := os.ReadDir(folder.AbsolutePath())
 	if err != nil {
 		log.Error(p.ctx, "Scanner: Error reading files", "folder", folder, err)
@@ -99,20 +119,55 @@ func (p *phasePlaylists) processPlaylistsInFolder(folder *model.Folder) (*model.
 		if !model.IsValidPlaylist(f.Name()) {
 			continue
 		}
-		// BFR: Check if playlist needs to be refreshed (timestamp, sync flag, etc)
-		pls, err := p.pls.ImportFile(p.ctx, folder, f.Name())
-		if err != nil {
-			continue
+		for _, owner := range owners {
+			ctx := p.ctx
+			if conf.Server.PlaylistsPerUserSync {
+				ctx = request.WithUser(p.ctx, owner)
+			}
+			// BFR: Check if playlist needs to be refreshed (timestamp, sync flag, etc)
+			pls, err := p.pls.ImportFile(ctx, folder, f.Name())
+			if err != nil {
+				continue
+			}
+			if pls.IsSmartPlaylist() {
+				log.Debug("Scanner: Imported smart playlist", "name", pls.Name, "lastUpdated", pls.UpdatedAt, "path", pls.Path, "owner", owner.UserName, "elapsed", time.Since(started))
+			} else {
+				log.Debug("Scanner: Imported playlist", "name", pls.Name, "lastUpdated", pls.UpdatedAt, "path", pls.Path, "owner", owner.UserName, "numTracks", len(pls.Tracks), "elapsed", time.Since(started))
+			}
+			p.cw.PreCache(pls.CoverArtID())
+			p.refreshed.Add(1)
 		}
-		if pls.IsSmartPlaylist() {
-			log.Debug("Scanner: Imported smart playlist", "name", pls.Name, "lastUpdated", pls.UpdatedAt, "path", pls.Path, "elapsed", time.Since(started))
-		} else {
-			log.Debug("Scanner: Imported playlist", "name", pls.Name, "lastUpdated", pls.UpdatedAt, "path", pls.Path, "numTracks", len(pls.Tracks), "elapsed", time.Since(started))
-		}
-		p.cw.PreCache(pls.CoverArtID())
-		p.refreshed.Add(1)
 	}
 	return folder, nil
+}
+
+func (p *phasePlaylists) loadUsers() (model.Users, error) {
+	p.usersOnce.Do(func() {
+		p.users, p.usersErr = p.ds.User(p.ctx).GetAll()
+		if p.usersErr == nil {
+			log.Debug(p.ctx, "Scanner: Loaded users for per-user playlist sync", "count", len(p.users))
+		}
+	})
+	return p.users, p.usersErr
+}
+
+func (p *phasePlaylists) playlistOwners(folder *model.Folder) (model.Users, error) {
+	if !conf.Server.PlaylistsPerUserSync {
+		u, _ := request.UserFrom(p.ctx)
+		return model.Users{u}, nil
+	}
+
+	users, err := p.loadUsers()
+	if err != nil {
+		return nil, err
+	}
+	owners := make(model.Users, 0, len(users))
+	for _, user := range users {
+		if user.HasLibraryAccess(folder.LibraryID) {
+			owners = append(owners, user)
+		}
+	}
+	return owners, nil
 }
 
 func (p *phasePlaylists) finalize(err error) error {

@@ -150,6 +150,10 @@ func (r *playlistRepository) FindByPath(path string) (*model.Playlist, error) {
 	return r.findBy(Eq{"path": path})
 }
 
+func (r *playlistRepository) FindByPathAndOwner(path string, ownerID string) (*model.Playlist, error) {
+	return r.findBy(And{Eq{"path": path}, Eq{"owner_id": ownerID}})
+}
+
 func (r *playlistRepository) findBy(sql Sqlizer) (*model.Playlist, error) {
 	sel := r.selectPlaylist().Where(sql)
 	var pls []dbPlaylist

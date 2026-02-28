@@ -84,6 +84,18 @@ var _ = Describe("phasePlaylists", func() {
 			Expect(called).To(BeFalse())
 			Expect(err).To(MatchError(ContainSubstring("error loading folders")))
 		})
+
+		It("returns an error if loading users fails in per-user mode", func() {
+			conf.Server.PlaylistsPerUserSync = true
+			userRepo := tests.CreateMockUserRepo()
+			userRepo.Error = errors.New("error loading users")
+			ds.MockedUser = userRepo
+
+			err := phase.produce(func(folder *model.Folder) {})
+
+			Expect(err).To(HaveOccurred())
+			Expect(err).To(MatchError(ContainSubstring("loading users for per-user playlist sync")))
+		})
 	})
 
 	Describe("processPlaylistsInFolder", func() {
@@ -124,6 +136,54 @@ var _ = Describe("phasePlaylists", func() {
 			info := &ProgressInfo{}
 			Eventually(progress).Should(Receive(&info))
 			Expect(info.Warning).To(ContainSubstring("no such file or directory"))
+		})
+
+		It("imports per-user playlists based on library access when enabled", func() {
+			conf.Server.PlaylistsPerUserSync = true
+			libPath := GinkgoT().TempDir()
+			folder := &model.Folder{LibraryID: 10, LibraryPath: libPath, Path: "path/to", Name: "folder"}
+			_ = os.MkdirAll(folder.AbsolutePath(), 0755)
+
+			file1 := filepath.Join(folder.AbsolutePath(), "playlist1.m3u")
+			_ = os.WriteFile(file1, []byte{}, 0600)
+
+			userRepo := tests.CreateMockUserRepo()
+			userRepo.Data["admin"] = &model.User{ID: "admin", UserName: "admin", IsAdmin: true}
+			userRepo.Data["user1"] = &model.User{
+				ID:       "user1",
+				UserName: "user1",
+				Libraries: model.Libraries{
+					{ID: 10, Name: "Library 10"},
+				},
+			}
+			userRepo.Data["user2"] = &model.User{
+				ID:       "user2",
+				UserName: "user2",
+				Libraries: model.Libraries{
+					{ID: 20, Name: "Library 20"},
+				},
+			}
+			ds.MockedUser = userRepo
+
+			pls.On("ImportFile", mock.Anything, folder, "playlist1.m3u").
+				Return(&model.Playlist{}, nil)
+
+			_, err := phase.processPlaylistsInFolder(folder)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(pls.Calls).To(HaveLen(2))
+
+			calledUsers := map[string]bool{}
+			for _, call := range pls.Calls {
+				callCtx, ok := call.Arguments.Get(0).(context.Context)
+				Expect(ok).To(BeTrue())
+				u, ok := request.UserFrom(callCtx)
+				Expect(ok).To(BeTrue())
+				calledUsers[u.ID] = true
+			}
+			Expect(calledUsers).To(HaveKey("admin"))
+			Expect(calledUsers).To(HaveKey("user1"))
+			Expect(calledUsers).ToNot(HaveKey("user2"))
+			Expect(phase.refreshed.Load()).To(Equal(uint32(2)))
 		})
 	})
 })
