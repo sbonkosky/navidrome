@@ -191,20 +191,23 @@ var _ = Describe("Playlists - Import", func() {
 			tmpDir := GinkgoT().TempDir()
 			mockLibRepo.SetData([]model.Library{{ID: 1, Path: tmpDir}})
 			ds.MockedMediaFile = &mockedMediaFileFromListRepo{data: []string{}}
-			ps = core.NewPlaylists(ds)
+
+			localPlsRepo := &mockedPlaylistRepo{}
+			ds.MockedPlaylist = localPlsRepo
+			ps = playlists.NewPlaylists(ds)
 
 			plsFile := tmpDir + "/test.m3u"
 			Expect(os.WriteFile(plsFile, []byte("#PLAYLIST:Test\n"), 0600)).To(Succeed())
 
-			mockPlsRepo.byID = map[string]*model.Playlist{
-				"user1:" + plsFile: &model.Playlist{
+			localPlsRepo.byID = map[string]*model.Playlist{
+				"user1:" + plsFile: {
 					ID:      "existing-user1",
 					Name:    "Existing User 1 Playlist",
 					Path:    plsFile,
 					OwnerID: "user1",
 					Sync:    true,
 				},
-				"user2:" + plsFile: &model.Playlist{
+				"user2:" + plsFile: {
 					ID:      "existing-user2",
 					Name:    "Existing User 2 Playlist",
 					Path:    plsFile,
@@ -225,7 +228,7 @@ var _ = Describe("Playlists - Import", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(pls.ID).To(Equal("existing-user1"))
 			Expect(pls.Name).To(Equal("Existing User 1 Playlist"))
-			Expect(mockPlsRepo.last.OwnerID).To(Equal("user1"))
+			Expect(localPlsRepo.last.OwnerID).To(Equal("user1"))
 		})
 
 		Describe("Cross-library relative paths", func() {
