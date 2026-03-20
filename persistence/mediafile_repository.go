@@ -56,7 +56,7 @@ func (m *dbMediaFile) PostScan() error {
 
 func (m *dbMediaFile) PostMapArgs(args map[string]any) error {
 	fullText := []string{m.FullTitle(), m.Album, m.Artist, m.AlbumArtist,
-		m.SortTitle, m.SortAlbumName, m.SortArtistName, m.SortAlbumArtistName, m.DiscSubtitle}
+		m.SortTitle, m.SortAlbumName, m.SortArtistName, m.SortAlbumArtistName, m.DiscSubtitle, m.Comment}
 	participantNames := m.MediaFile.Participants.AllNames()
 	fullText = append(fullText, participantNames...)
 	args["full_text"] = formatFullText(fullText...)
@@ -100,6 +100,7 @@ var mediaFileFilter = sync.OnceValue(func() map[string]filterFunc {
 		"starred":    annotationBoolFilter("starred"),
 		"has_rating": annotationBoolFilter("rating"),
 		"genre_id":   tagIDFilter,
+		"comment":    substringFilter,
 		"missing":    booleanFilter,
 		"artists_id": artistFilter,
 		"library_id": libraryIdFilter,
